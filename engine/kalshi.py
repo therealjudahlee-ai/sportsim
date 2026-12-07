@@ -21,6 +21,7 @@ import numpy as np
 import pandas as pd
 from scipy.stats import norm
 
+from . import calibrate
 from .common import Diagnostics, http, norm_name, norm_team
 
 BASE = "https://api.elections.kalshi.com/trade-api/v2"
@@ -142,6 +143,36 @@ def fetch_markets(series_ticker: str, diag: Diagnostics | None = None, status: s
         if not cursor:
             break
     return out
+
+
+def fetch_event_markets(event_ticker: str, diag: Diagnostics | None = None) -> list[dict]:
+    """Every market in one event (all ladder rungs for one game/series) in one request, including results."""
+    out, cursor = [], None
+    for _ in range(5):
+        params = {"event_ticker": event_ticker, "limit": 1000}
+        if cursor:
+            params["cursor"] = cursor
+        try:
+            r = http().get(f"{BASE}/markets", params=params, timeout=15)
+            if r.status_code == 429:
+                time.sleep(1.5)
+                continue
+            r.raise_for_status()
+            data = r.json()
+        except Exception as e:
+            if diag is not None:
+                diag.warn(f"Kalshi event lookup failed ({event_ticker})", e)
+            break
+        out.extend(data.get("markets", []))
+        cursor = data.get("cursor")
+        if not cursor:
+            break
+    return out
+
+
+def event_of(ticker: str) -> str:
+    """'KXNBAPTS-26NOV27LALSAS-SASVWEMBY1-25' -> 'KXNBAPTS-26NOV27LALSAS'."""
+    return "-".join(str(ticker).split("-")[:2])
 
 
 def fetch_market(ticker: str, diag: Diagnostics | None = None) -> dict | None:
@@ -294,10 +325,13 @@ SUSPECT_EDGE = 0.20          # model vs price gap (probability points) treated a
 
 
 def score_markets(markets: pd.DataFrame, preds: pd.DataFrame, cfg, sport: str,
-                  projections: list[dict] | None = None, max_spread: float = 0.25) -> pd.DataFrame:
-    """One row per contract with the better side (YES or NO), model probability, and EV after fees."""
+                  projections: list[dict] | None = None, max_spread: float = 0.25,
+                  cal: dict | None = None) -> pd.DataFrame:
+    """One row per contract: the side the raw model prefers, with CALIBRATED probability and EV after fees
+    (model_prob / ev_taker) plus the raw model's numbers (model_raw / ev_raw) kept for learning."""
     if markets is None or markets.empty:
         return pd.DataFrame()
+    cal = cal if cal is not None else calibrate.load()
     gm = match_games(markets, preds, sport)
     proj_idx = {}
     for p in projections or []:
@@ -343,18 +377,28 @@ def score_markets(markets: pd.DataFrame, preds: pd.DataFrame, cfg, sport: str,
         if not cands:
             continue
         evs = [(s, price, prob, prob - price - float(taker_fee(price))) for s, price, prob in cands]
-        side, price, prob, ev = max(evs, key=lambda x: x[3])
+        side, price, raw, ev_raw = max(evs, key=lambda x: x[3])
+        # calibrated probability: how much the model has EARNED the right to disagree with Kalshi
+        prob, cal_g = calibrate.apply(sport, m["kind"], m["stat"], price, raw, cal)
+        prob = float(prob)
+        p_yes_cal = float(calibrate.apply(sport, m["kind"], m["stat"], ask, p_yes, cal)[0]) \
+            if np.isfinite(ask) and 0 < ask < 1 else np.nan
+        p_no_cal = float(calibrate.apply(sport, m["kind"], m["stat"], 1 - bid, 1 - p_yes, cal)[0]) \
+            if np.isfinite(bid) and 0 < bid < 1 else np.nan
         width = (ask - bid) if np.isfinite(ask) and np.isfinite(bid) else np.nan
         rows.append({
             "sport": sport, "kind": m["kind"], "stat": m["stat"], "game": game, "contract": m["title"],
-            "side": side, "price": price, "model_prob": prob, "edge": prob - price,
-            "ev_taker": ev, "ev_maker": prob - price - float(maker_fee(price)),
+            "side": side, "price": price, "model_prob": prob, "model_raw": raw, "edge": prob - price,
+            "ev_taker": prob - price - float(taker_fee(price)), "ev_raw": ev_raw,
+            "ev_maker": prob - price - float(maker_fee(price)),
+            "proven": bool(cal_g.get("proven", False)), "cal_group": cal_g.get("group", ""),
+            "model_weight": float(cal_g.get("c", 0.0)), "p_yes_cal": p_yes_cal, "p_no_cal": p_no_cal,
             "fee": float(taker_fee(price)), "spread_width": width, "volume": m["volume"],
             "detail": detail, "ticker": m["ticker"], "close_time": m["close_time"], "date": m["date"],
             "liquid": bool(np.isfinite(width) and width <= max_spread),
             # The market is usually right. A huge disagreement almost always means the model is missing
             # something (injury, wrong stat, stale data) — never show these as top plays by default.
-            "suspect": bool(abs(prob - price) > SUSPECT_EDGE),
+            "suspect": bool(abs(raw - price) > SUSPECT_EDGE),
             # for the same-game combo builder
             "game_key": m["game_key"], "home": r["home"], "away": r["away"], "team_side": team_side,
             "strike": m["strike"], "player_norm": pnorm, "p_yes": p_yes, "yes_ask": ask, "yes_bid": bid,

@@ -74,6 +74,19 @@ def simulate(legs: list[dict], game: dict, cfg, sport: str, proj_idx: dict, n: i
         hits &= won
     joint = float(hits.mean())
     indep = float(np.prod(marg)) if marg else 0.0
+    # Calibration: the simulation uses the raw model's distributions (to keep the correlations), then each
+    # leg is rescaled from its simulated raw chance to its calibrated chance.
+    ratio = 1.0
+    for leg, m in zip(legs, marg):
+        lp = leg.get("leg_prob")
+        if lp is not None and pd.notna(lp) and m > 0:
+            ratio *= float(lp) / m
+    if ratio != 1.0:
+        cal_marg = [float(l["leg_prob"]) if l.get("leg_prob") is not None and pd.notna(l.get("leg_prob")) else m
+                    for l, m in zip(legs, marg)]
+        joint = float(min(joint * ratio, min(cal_marg)))
+        indep = float(np.prod(cal_marg))
+        marg = cal_marg
     return {"joint": joint, "independent": indep, "leg_probs": marg,
             "correlation_boost": joint / indep if indep > 0 else np.nan,
             "fair_price": joint, "max_quote": break_even_price(joint),
@@ -85,10 +98,14 @@ def leg_options(edges: pd.DataFrame, game_key: str | None = None) -> pd.DataFram
     g = edges if game_key is None else edges[edges["game_key"] == game_key]
     rows = []
     for _, r in g.iterrows():
+        cal_yes = r.get("p_yes_cal", np.nan)
+        cal_no = r.get("p_no_cal", np.nan)
         if np.isfinite(r["yes_ask"]) and 0 < r["yes_ask"] < 1:
-            rows.append({**r.to_dict(), "pick": "YES", "leg_price": r["yes_ask"], "leg_prob": r["p_yes"]})
+            rows.append({**r.to_dict(), "pick": "YES", "leg_price": r["yes_ask"], "leg_prob_raw": r["p_yes"],
+                         "leg_prob": cal_yes if pd.notna(cal_yes) else r["p_yes"]})
         if np.isfinite(r["yes_bid"]) and 0 < r["yes_bid"] < 1:
-            rows.append({**r.to_dict(), "pick": "NO", "leg_price": 1 - r["yes_bid"], "leg_prob": 1 - r["p_yes"]})
+            rows.append({**r.to_dict(), "pick": "NO", "leg_price": 1 - r["yes_bid"], "leg_prob_raw": 1 - r["p_yes"],
+                         "leg_prob": cal_no if pd.notna(cal_no) else 1 - r["p_yes"]})
     out = pd.DataFrame(rows)
     if not out.empty:
         out["label"] = out["pick"] + " · " + out["contract"] + " (" + (out["leg_price"] * 100).round(0).astype(int) \

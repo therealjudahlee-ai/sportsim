@@ -63,25 +63,36 @@ def kalshi_tab(sport: str, ctx: dict, preds: pd.DataFrame):
     show_sus = t4.toggle("Show huge disagreements", False, key=f"{sport}_k_sus",
                          help="When the model and Kalshi disagree by 20+ points, the model is usually missing "
                               "something (injury, stale data, a market it misread). Hidden by default.")
+    proven_only = st.toggle("Proven market types only", False, key=f"{sport}_k_proven",
+                            help="Only markets where the model has beaten Kalshi's own price on past results "
+                                 "it hadn't seen. Until a market type earns that, its probabilities lean on "
+                                 "Kalshi's price.")
 
     base = edges[edges["kind"].isin(pick) & (edges["spread_width"].fillna(1) <= max_w)
                  & (edges["volume"].fillna(0) >= min_vol)]
     if not show_sus:
         base = base[~base["suspect"]]
+    if proven_only and "proven" in base.columns:
+        base = base[base["proven"].fillna(False).astype(bool)]
     if likely:
         # the model's more likely side of each contract, priced at what you'd pay for that side
         rows = []
         for _, r in base.iterrows():
             yes_ok = pd.notna(r["yes_ask"]) and 0 < r["yes_ask"] < 1
             no_ok = pd.notna(r["yes_bid"]) and 0 < r["yes_bid"] < 1
-            if r["p_yes"] >= 0.5 and yes_ok:
-                side, price, prob = "YES", r["yes_ask"], r["p_yes"]
-            elif r["p_yes"] < 0.5 and no_ok:
-                side, price, prob = "NO", 1 - r["yes_bid"], 1 - r["p_yes"]
+            py = r.get("p_yes_cal", r["p_yes"])
+            py = r["p_yes"] if pd.isna(py) else py
+            pn = r.get("p_no_cal", 1 - r["p_yes"])
+            pn = 1 - r["p_yes"] if pd.isna(pn) else pn
+            if py >= pn and yes_ok:
+                side, price, prob, raw = "YES", r["yes_ask"], py, r["p_yes"]
+            elif pn > py and no_ok:
+                side, price, prob, raw = "NO", 1 - r["yes_bid"], pn, 1 - r["p_yes"]
             else:
                 continue
             fee = float(kalshi.taker_fee(price))
-            rows.append({**r.to_dict(), "side": side, "price": price, "model_prob": prob, "edge": prob - price,
+            rows.append({**r.to_dict(), "side": side, "price": price, "model_prob": prob, "model_raw": raw,
+                         "edge": prob - price,
                          "fee": fee, "ev_taker": prob - price - fee,
                          "ev_maker": prob - price - float(kalshi.maker_fee(price))})
         e = pd.DataFrame(rows, columns=list(base.columns))
@@ -115,18 +126,25 @@ def kalshi_tab(sport: str, ctx: dict, preds: pd.DataFrame):
                           "if someone fills them.")
             d.metric("Market", f"gap {_cents(r['spread_width'])}", delta=f"vol {r['volume']:,.0f}", delta_color="off")
             warn = " · ⚠️ huge disagreement with the market — check news before trusting" if r["suspect"] else ""
-            st.caption(f"{r['detail']} · `{r['ticker']}`{warn}")
+            trust = ""
+            if "model_raw" in r and pd.notna(r.get("model_raw")):
+                badge = "✅ proven market" if r.get("proven") else "unproven market — leaning on Kalshi's price"
+                trust = f" · raw model {ui.pct(r['model_raw'], 1)} → adjusted {ui.pct(r['model_prob'], 1)} ({badge})"
+            st.caption(f"{r['detail']} · `{r['ticker']}`{trust}{warn}")
 
     with st.expander("All matched contracts"):
         show = edges.copy()
         show["Market"] = show["kind"].map(KIND_LABEL)
-        for col in ("price", "model_prob", "edge", "ev_taker", "ev_maker", "spread_width"):
+        if "model_raw" not in show.columns:
+            show["model_raw"] = show["model_prob"]
+        for col in ("price", "model_prob", "model_raw", "edge", "ev_taker", "ev_maker", "spread_width"):
             show[col] = show[col] * 100
-        st.dataframe(show[["Market", "game", "contract", "side", "price", "model_prob", "edge", "ev_taker",
+        st.dataframe(show[["Market", "game", "contract", "side", "price", "model_prob", "model_raw", "edge", "ev_taker",
                            "ev_maker", "spread_width", "volume", "detail", "ticker"]],
                      hide_index=True, use_container_width=True, column_config={
                          "price": st.column_config.NumberColumn("Price (¢)", format="%.0f"),
-                         "model_prob": st.column_config.NumberColumn("Model %", format="%.1f"),
+                         "model_prob": st.column_config.NumberColumn("Model % (adjusted)", format="%.1f"),
+                         "model_raw": st.column_config.NumberColumn("Raw model %", format="%.1f"),
                          "edge": st.column_config.NumberColumn("Edge (pts)", format="%+.1f"),
                          "ev_taker": st.column_config.NumberColumn("EV taker (¢)", format="%+.1f"),
                          "ev_maker": st.column_config.NumberColumn("EV limit (¢)", format="%+.1f"),
@@ -165,6 +183,13 @@ def combo_builder(sport: str, edges: pd.DataFrame, markets: pd.DataFrame, preds:
         return
     opts = opts.assign(label=opts["label"] + opts["suspect"].map({True: " ⚠️", False: ""}))
     by_label = {r["label"]: r for r in opts.to_dict("records")}
+    # prices/flags refresh every 90 s and change the labels: keep earlier picks instead of crashing
+    stem = {l.replace(" ⚠️", "").rsplit(" (", 1)[0]: l for l in by_label}
+    key = f"{sport}_cb_legs"
+    if st.session_state.get(key):
+        st.session_state[key] = [l if l in by_label else stem.get(l.replace(" ⚠️", "").rsplit(" (", 1)[0])
+                                 for l in st.session_state[key]]
+        st.session_state[key] = [l for l in st.session_state[key] if l]
     chosen = st.multiselect("Your legs", list(by_label), key=f"{sport}_cb_legs",
                             help="⚠️ = the model disagrees with Kalshi by 20+ points on that leg; usually the "
                                  "model is missing something.")

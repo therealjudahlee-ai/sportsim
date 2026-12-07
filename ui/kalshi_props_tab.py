@@ -83,14 +83,19 @@ def kalshi_props_tab(sport: str, ctx: dict, preds: pd.DataFrame):
         if r["pick"] == "NO" and pd.notna(l10):
             l10 = 1 - l10
         rows.append({"Pick": _prop_label(r), "Game": r["game"], "Stat": LABELS.get(r["stat"], r["stat"]),
-                     "Model %": r["leg_prob"] * 100, "Price (¢)": r["leg_price"] * 100,
+                     "Model %": r["leg_prob"] * 100,
+                     "Raw model %": r.get("leg_prob_raw", r["leg_prob"]) * 100,
+                     "Proven": "✅" if r.get("proven") else "—", "Price (¢)": r["leg_price"] * 100,
                      "Value (¢)": (r["leg_prob"] - r["leg_price"] - float(kalshi.taker_fee(r["leg_price"]))) * 100,
                      "Proj": pr["median"] if pr else np.nan, "Line": r["strike"],
                      "L10 hit %": l10 * 100 if pd.notna(l10) else np.nan, "Volume": r["volume"]})
     tbl = pd.DataFrame(rows)
     st.markdown(f"#### Most likely props ({len(tbl)})")
     st.dataframe(tbl, hide_index=True, use_container_width=True, column_config={
-        "Model %": st.column_config.ProgressColumn(format="%.0f%%", min_value=50, max_value=100),
+        "Model %": st.column_config.ProgressColumn(format="%.0f%%", min_value=50, max_value=100,
+                                                   help="Adjusted for how well the model has done on this kind of "
+                                                        "prop vs Kalshi's own price."),
+        "Raw model %": st.column_config.NumberColumn(format="%.0f%%"),
         "Price (¢)": st.column_config.NumberColumn(format="%.0f"),
         "Value (¢)": st.column_config.NumberColumn(format="%+.1f",
                                                     help="Expected profit per contract after the fee, if the model is right."),
@@ -102,7 +107,12 @@ def kalshi_props_tab(sport: str, ctx: dict, preds: pd.DataFrame):
     st.divider()
     st.markdown("#### Player-prop combo")
     by_label = {_prop_label(r): r for r in board.to_dict("records")}
-    chosen = st.multiselect("Pick props (any games)", list(by_label), key=f"{sport}_kp_legs")
+    key = f"{sport}_kp_legs"
+    if st.session_state.get(key):       # labels carry live prices; keep picks across the 90 s refresh
+        stem = {l.rsplit(" (", 1)[0]: l for l in by_label}
+        st.session_state[key] = [x for x in (l if l in by_label else stem.get(l.rsplit(" (", 1)[0])
+                                             for l in st.session_state[key]) if x]
+    chosen = st.multiselect("Pick props (any games)", list(by_label), key=key)
     legs = [by_label[l] for l in chosen]
     if len({combos.ladder_key(l) for l in legs}) < len(legs):
         st.warning("Two of those are lines on the same player and stat — one already covers the other.")

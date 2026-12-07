@@ -14,21 +14,28 @@ import numpy as np
 import pandas as pd
 
 from .common import Diagnostics
-from .kalshi import fetch_market, taker_fee
+from .kalshi import event_of, fetch_event_markets, fetch_market, parse_event, taker_fee
 
 ROOT = Path(__file__).resolve().parents[1]
 EDGES_PATH = ROOT / "predictions" / "kalshi_edges.csv"
 RESULTS_PATH = ROOT / "predictions" / "kalshi_results.csv"
+# model_prob = RAW model probability (what calibration learns from); model_cal / ev_cal = calibrated
 COLS = ["logged_at", "sport", "kind", "stat", "game", "contract", "ticker", "side", "price", "model_prob",
-        "ev_taker", "close_time"]
+        "ev_taker", "close_time", "model_cal", "ev_cal"]
 
 
 def log_edges(edges: pd.DataFrame, logged_at, min_ev: float = 0.02, liquid_only: bool = True,
               min_volume: float = 25, path: Path | None = None) -> int:
+    """Logs contracts the RAW model flags (EV >= min_ev). Logging on the raw model — not the calibrated one —
+    keeps collecting the disagreements the calibration needs to learn whether the model has an edge."""
     path = path or EDGES_PATH
     if edges is None or edges.empty:
         return 0
-    e = edges[edges["ev_taker"] >= min_ev]
+    e = edges.copy()
+    if "model_raw" in e.columns:            # scored with calibration
+        e["model_cal"], e["ev_cal"] = e["model_prob"], e["ev_taker"]
+        e["model_prob"], e["ev_taker"] = e["model_raw"], e["ev_raw"]
+    e = e[e["ev_taker"] >= min_ev]
     if liquid_only and "liquid" in e.columns:
         e = e[e["liquid"]]
     if "suspect" in e.columns:
@@ -37,12 +44,19 @@ def log_edges(edges: pd.DataFrame, logged_at, min_ev: float = 0.02, liquid_only:
         e = e[e["volume"].fillna(0) >= min_volume]
     if e.empty:
         return 0
-    e = e.copy()
     e["logged_at"] = pd.Timestamp(logged_at)
     for c in COLS:
         if c not in e.columns:
             e[c] = np.nan
     path.parent.mkdir(parents=True, exist_ok=True)
+    if path.exists():
+        header = list(pd.read_csv(path, nrows=0).columns)
+        if header != COLS:                  # older file without the calibration columns: migrate once
+            old = pd.read_csv(path, dtype={"ticker": str})
+            for c in COLS:
+                if c not in old.columns:
+                    old[c] = np.nan
+            old[COLS].to_csv(path, index=False)
     e[COLS].to_csv(path, mode="a", header=not path.exists(), index=False)
     return len(e)
 
@@ -54,8 +68,9 @@ def _load(path: Path, cols: list | None = None) -> pd.DataFrame:
 
 
 def grade(now=None, diag: Diagnostics | None = None, edges_path: Path | None = None,
-          results_path: Path | None = None, max_lookups: int = 400) -> int:
-    """Look up settled results for logged contracts whose markets have closed."""
+          results_path: Path | None = None, max_events: int = 2500) -> int:
+    """Look up results for logged contracts whose games are over — one request per GAME/event
+    (all ladder rungs at once) instead of one per contract."""
     edges_path, results_path = edges_path or EDGES_PATH, results_path or RESULTS_PATH
     log = _load(edges_path, COLS)
     if log.empty:
@@ -63,19 +78,26 @@ def grade(now=None, diag: Diagnostics | None = None, edges_path: Path | None = N
     done = _load(results_path)
     done_t = set(done["ticker"]) if not done.empty else set()
     now = pd.Timestamp(now) if now is not None else pd.Timestamp.now(tz="UTC")
-    close = pd.to_datetime(log["close_time"], utc=True, errors="coerce")
-    # Kalshi game markets close a couple of days after tip; settle checks start once the game is likely over
-    pending = log[~log["ticker"].isin(done_t)].assign(_c=close)
-    pending = pending[pending["_c"].isna() | (pending["_c"] - pd.Timedelta(days=3) <= now)]
+    pending = log[~log["ticker"].isin(done_t)][["ticker"]].drop_duplicates()
+    if pending.empty:
+        return 0
+    pending["event"] = pending["ticker"].map(event_of)
+    # game date comes from the ticker; Kalshi's official close time can be weeks after the game
+    gdate = pending["event"].map(lambda e: parse_event(e)[0])
+    over = gdate.isna() | (pd.to_datetime(gdate).dt.tz_localize("UTC") + pd.Timedelta(days=1) <= now)
+    pending = pending[over.values]
+    want = set(pending["ticker"])
     rows = []
-    for t in pending["ticker"].drop_duplicates().head(max_lookups):
-        m = fetch_market(t, diag)
-        if not m:
-            continue
-        res = str(m.get("result", "")).lower()
-        if res in ("yes", "no"):
-            last = pd.to_numeric(m.get("last_price_dollars"), errors="coerce")
-            rows.append({"ticker": t, "result": res, "close_price": last})
+    for ev in pending["event"].drop_duplicates().head(max_events):
+        mkts = fetch_event_markets(ev, diag)
+        if not mkts:                        # fall back to per-contract lookups for this event
+            mkts = [m for t in pending.loc[pending["event"] == ev, "ticker"] if (m := fetch_market(t, diag))]
+        for m in mkts:
+            t = m.get("ticker")
+            res = str(m.get("result", "")).lower()
+            if t in want and res in ("yes", "no"):
+                last = pd.to_numeric(m.get("last_price_dollars"), errors="coerce")
+                rows.append({"ticker": t, "result": res, "close_price": last})
     if rows:
         new = pd.DataFrame(rows)
         out = pd.concat([done, new], ignore_index=True).drop_duplicates("ticker", keep="last") if not done.empty else new
@@ -102,9 +124,16 @@ def graded(edges_path: Path | None = None, results_path: Path | None = None) -> 
     return g
 
 
-def summary(g: pd.DataFrame) -> dict:
+def summary(g: pd.DataFrame, calibrated_only: bool = False, min_ev: float = 0.02) -> dict:
+    """calibrated_only: only contracts the CALIBRATED model would also have flagged."""
     if g is None or g.empty:
         return {}
+    if calibrated_only:
+        if "ev_cal" not in g.columns:
+            return {}
+        g = g[pd.to_numeric(g["ev_cal"], errors="coerce") >= min_ev]
+        if g.empty:
+            return {"contracts": 0}
     staked = float((g["price"] + g["fee"]).sum())
     return {
         "contracts": int(len(g)), "win_rate": float(g["won"].mean()),

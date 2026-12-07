@@ -105,6 +105,22 @@ with top[1]:
             "won": st.column_config.NumberColumn("Won %", format="%.1f%%"),
             "profit": st.column_config.NumberColumn("Profit ($/contract total)", format="%+.2f"),
             "clv": st.column_config.NumberColumn("Avg CLV (¢)", format="%+.1f")})
+        sc = kalshi_track.summary(kk, calibrated_only=True)
+        if sc.get("contracts"):
+            st.markdown(f"**Picks the adjusted model would also make:** {sc['contracts']} contracts · "
+                        f"won {sc['win_rate']:.1%} · {sc['profit_per_contract'] * 100:+.1f}¢ per contract")
+        elif sc:
+            st.caption("The adjusted model would have passed on all of these — it only bets where the model has "
+                       "proven it beats Kalshi's price.")
+        with st.expander("How much the model is trusted, by market"):
+            from engine import calibrate
+            ct = calibrate.table(calibrate.load())
+            if ct is None or ct.empty:
+                st.info("Not enough graded contracts to learn trust levels yet.")
+            else:
+                st.caption("Model weight 0 = follow Kalshi's price; 1 = trust the model fully. A market is "
+                           "**proven** only when the blend beat Kalshi's price on later results it wasn't fit on.")
+                st.dataframe(ct, hide_index=True, use_container_width=True)
         show = kk.sort_values("logged_at", ascending=False).head(60)
         st.dataframe(pd.DataFrame({
             "Logged": show["logged_at"].astype(str).str[:16], "Game": show["game"], "Contract": show["contract"],

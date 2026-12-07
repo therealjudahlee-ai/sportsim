@@ -4,7 +4,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from engine import kalshi
+from engine import calibrate, kalshi
 from engine.config import DEFAULTS
 from engine.props import StatDist
 
@@ -60,7 +60,7 @@ def test_score_nba_markets():
     mk = _nba_markets()
     wemby = {"player": "Victor Wembanyama", "player_norm": "victor wembanyama", "stat": "PTS", "team": "SAS",
              "median": 27.0, "dist": StatDist("gamma", 27.5, (0.3 * 27.5) ** 2)}
-    out = kalshi.score_markets(mk, _nba_preds(), DEFAULTS["nba"], "nba", projections=[wemby])
+    out = kalshi.score_markets(mk, _nba_preds(), DEFAULTS["nba"], "nba", projections=[wemby], cal=calibrate.RAW)
     assert set(out["kind"]) == {"game", "spread", "total", "prop"}
     assert "BOSMIA" not in " ".join(out["ticker"])          # unmatched game skipped
     g = out[out["ticker"].str.endswith("-SAS") & (out["kind"] == "game")].iloc[0]
@@ -158,8 +158,9 @@ def test_track_log_grade_summary(tmp_path, monkeypatch):
          "close_time": "2026-11-28T03:00:00Z"}])
     assert kalshi_track.log_edges(edges, "2026-11-26T14:00Z", path=ep) == 2   # illiquid + negative EV skipped
     kalshi_track.log_edges(edges.assign(price=edges["price"] + 0.03), "2026-11-26T22:00Z", path=ep)
-    results = {"T1": {"result": "yes", "last_price_dollars": "0.6800"},
-               "T2": {"result": "yes", "last_price_dollars": "0.5500"}}
+    results = {"T1": {"ticker": "T1", "result": "yes", "last_price_dollars": "0.6800"},
+               "T2": {"ticker": "T2", "result": "yes", "last_price_dollars": "0.5500"}}
+    monkeypatch.setattr(kalshi_track, "fetch_event_markets", lambda ev, d=None: [])   # forces per-contract fallback
     monkeypatch.setattr(kalshi_track, "fetch_market", lambda t, d=None: results.get(t))
     n = kalshi_track.grade(now="2026-12-02T00:00Z", edges_path=ep, results_path=rp)
     assert n == 2
@@ -264,14 +265,15 @@ def test_burrow_scored_sensibly_and_suspects_flagged():
     burrow_pass = {"player": "Joe Burrow", "player_norm": "joe burrow", "stat": "passing_tds", "team": "CIN",
                    "median": 2.0, "dist": StatDist("nbinom", 1.9, 2.1)}
     burrow_any = dict(burrow_pass, stat="anytime_td", median=0.0, dist=StatDist("poisson", 0.1, 0.1))
-    out = kalshi.score_markets(pd.DataFrame(rows), preds, DEFAULTS["nfl"], "nfl", [burrow_pass, burrow_any])
+    out = kalshi.score_markets(pd.DataFrame(rows), preds, DEFAULTS["nfl"], "nfl", [burrow_pass, burrow_any],
+                               cal=calibrate.RAW)
     props = out[out["kind"] == "prop"]
     assert len(props) == 1                                   # the mis-mapped one is dropped
     p = props.iloc[0]
     assert abs((p["model_prob"] if p["side"] == "YES" else 1 - p["model_prob"]) - burrow_pass["dist"].prob_over(0.5)) < 1e-9
     assert not p["suspect"]
     wild = kalshi.score_markets(pd.DataFrame(rows), preds.assign(home_win=.99, away_win=.01),
-                                DEFAULTS["nfl"], "nfl", [burrow_pass])
+                                DEFAULTS["nfl"], "nfl", [burrow_pass], cal=calibrate.RAW)
     assert wild[(wild["kind"] == "game")]["suspect"].any()   # 99% vs 62c -> flagged
 
 
@@ -285,3 +287,34 @@ def test_pem_bare_body_and_dashes():
         assert kalshi.auth_headers("kid", m, "GET", "/x")["KALSHI-ACCESS-SIGNATURE"]
     with pytest.raises(ValueError, match="Couldn't read KALSHI_PRIVATE_KEY"):
         kalshi.auth_headers("kid", "not a key at all", "GET", "/x")
+
+
+
+def test_grade_by_event_and_log_migration(tmp_path, monkeypatch):
+    from engine import kalshi_track
+    ep, rp = tmp_path / "e.csv", tmp_path / "r.csv"
+    # an OLD-format log file (no calibration columns) must migrate cleanly
+    pd.DataFrame([{"logged_at": "2026-11-26T14:00Z", "sport": "nba", "kind": "prop", "stat": "PTS", "game": "g",
+                   "contract": "c", "ticker": "KXNBAPTS-26NOV27LALSAS-SASX-25", "side": "YES", "price": 0.4,
+                   "model_prob": 0.5, "ev_taker": 0.08, "close_time": "2026-12-20T00:00:00Z"}]).to_csv(ep, index=False)
+    new = pd.DataFrame([{"sport": "nba", "kind": "prop", "stat": "PTS", "game": "g", "contract": "c2",
+                         "ticker": "KXNBAPTS-26NOV27LALSAS-SASX-30", "side": "YES", "price": 0.3, "model_prob": 0.31,
+                         "model_raw": 0.42, "ev_taker": -0.005, "ev_raw": 0.105, "liquid": True, "suspect": False,
+                         "volume": 100, "close_time": "2026-12-20T00:00:00Z"}])
+    assert kalshi_track.log_edges(new, "2026-11-26T22:00Z", path=ep) == 1     # logged on RAW edge
+    log = pd.read_csv(ep)
+    assert list(log.columns) == kalshi_track.COLS and len(log) == 2
+    assert log.iloc[1]["model_prob"] == 0.42 and abs(log.iloc[1]["model_cal"] - 0.31) < 1e-9
+    calls = []
+    def ev_markets(ev, d=None):
+        calls.append(ev)
+        return [{"ticker": "KXNBAPTS-26NOV27LALSAS-SASX-25", "result": "yes", "last_price_dollars": "0.45"},
+                {"ticker": "KXNBAPTS-26NOV27LALSAS-SASX-30", "result": "no", "last_price_dollars": "0.20"},
+                {"ticker": "KXNBAPTS-26NOV27LALSAS-OTHER", "result": "no"}]
+    monkeypatch.setattr(kalshi_track, "fetch_event_markets", ev_markets)
+    # close_time is weeks away, but the game (Nov 27) is over -> graded now
+    assert kalshi_track.grade(now="2026-11-29T00:00Z", edges_path=ep, results_path=rp) == 2
+    assert calls == ["KXNBAPTS-26NOV27LALSAS"]                                  # one request for both rungs
+    g = kalshi_track.graded(ep, rp)
+    assert kalshi_track.summary(g)["contracts"] == 2
+    assert kalshi_track.summary(g, calibrated_only=True)["contracts"] == 0       # calibrated model passed on both

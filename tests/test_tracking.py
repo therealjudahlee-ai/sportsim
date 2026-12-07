@@ -77,6 +77,9 @@ def test_refresh_job(monkeypatch, tmp_path):
     monkeypatch.setattr(espn, "get_json", fakes.fake_espn_json("nba", [("BOS", "NY", "1", "2", "BOS -6.5")]))
     monkeypatch.delenv("ODDS_API_KEY", raising=False)
     from jobs import refresh
+    from engine import kalshi as _k, kalshi_track as _kt
+    monkeypatch.setattr(_k, "load_markets", lambda sport, diag=None, discover=True: pd.DataFrame())
+    monkeypatch.setattr(_kt, "grade", lambda *a, **k: 0)
     monkeypatch.setattr(refresh, "now_et", lambda: pd.Timestamp("2026-03-15 09:00", tz="America/New_York"))
     refresh.main(["nba"])
     log = pd.read_csv(tmp_path / "p.csv")

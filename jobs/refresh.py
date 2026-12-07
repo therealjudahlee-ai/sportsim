@@ -126,9 +126,16 @@ def main(argv=None):
     try:
         from engine import kalshi_track
         print(f"  kalshi: graded {kalshi_track.grade(diag=Diagnostics())} newly settled contracts")
-        ks = kalshi_track.summary(kalshi_track.graded())
+        kg = kalshi_track.graded()
+        ks = kalshi_track.summary(kg)
         if ks:
             print(f"  kalshi track record: {ks}")
+        if len(kg) >= 300:      # re-learn how much to trust the model vs Kalshi, market by market
+            from engine import calibrate
+            cal = calibrate.fit(kg)
+            calibrate.save(cal)
+            proven = [k for k, v in cal["groups"].items() if v.get("proven")]
+            print(f"  calibration refit on {cal['n_total']} contracts; proven edges: {proven or 'none yet'}")
     except Exception:
         traceback.print_exc()
     g = tracking.graded()
