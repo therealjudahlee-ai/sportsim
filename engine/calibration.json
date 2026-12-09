@@ -1,42 +1,114 @@
 {
-  "fitted_at": "2026-12-08T22:36:41.053741+00:00",
-  "n_total": 755,
+  "fitted_at": "2026-12-09T15:22:25.609831+00:00",
+  "n_total": 1555,
   "groups": {
-    "2:nba|prop": {
-      "a": -0.002294649577485352,
-      "b": 0.9967384913875634,
-      "c": 0.020488542673237343,
-      "n": 339,
+    "3:nba|prop|PTS": {
+      "a": -0.041211513121500114,
+      "b": 1.0159899663704188,
+      "c": 0.023630052855533216,
+      "n": 199,
       "proven": false,
-      "holdout_logloss_price": 0.577781583518328,
-      "holdout_logloss_cal": 0.580165288630614
+      "holdout_logloss_price": NaN,
+      "holdout_logloss_cal": NaN
+    },
+    "3:nba|prop|REB": {
+      "a": -0.021545905699664126,
+      "b": 0.9371793604583427,
+      "c": -0.03043691992438784,
+      "n": 165,
+      "proven": false,
+      "holdout_logloss_price": NaN,
+      "holdout_logloss_cal": NaN
+    },
+    "3:ncaab|spread|": {
+      "a": -0.00507031026240868,
+      "b": 1.0824899726148522,
+      "c": 0.1375789905058496,
+      "n": 258,
+      "proven": false,
+      "holdout_logloss_price": NaN,
+      "holdout_logloss_cal": NaN
+    },
+    "3:ncaab|total|": {
+      "a": 0.029310742011474843,
+      "b": 0.9623828525577339,
+      "c": -0.07055694152678259,
+      "n": 262,
+      "proven": false,
+      "holdout_logloss_price": NaN,
+      "holdout_logloss_cal": NaN
+    },
+    "2:nba|prop": {
+      "a": -0.04129666765571873,
+      "b": 0.9874026500334491,
+      "c": 0.023828551197196755,
+      "n": 674,
+      "proven": false,
+      "holdout_logloss_price": 0.5269642011601238,
+      "holdout_logloss_cal": 0.5268428549474455
+    },
+    "2:ncaab|spread": {
+      "a": -0.00507031026240868,
+      "b": 1.0824899726148522,
+      "c": 0.1375789905058496,
+      "n": 258,
+      "proven": false,
+      "holdout_logloss_price": NaN,
+      "holdout_logloss_cal": NaN
+    },
+    "2:ncaab|total": {
+      "a": 0.029310742011474843,
+      "b": 0.9623828525577339,
+      "c": -0.07055694152678259,
+      "n": 262,
+      "proven": false,
+      "holdout_logloss_price": NaN,
+      "holdout_logloss_cal": NaN
     },
     "2:nfl|prop": {
-      "a": -0.1224844178562019,
-      "b": 1.0839745925657314,
-      "c": 0.08754850346467094,
+      "a": -0.12248442436975905,
+      "b": 1.0839745851768094,
+      "c": 0.08754850211119798,
       "n": 177,
       "proven": false,
       "holdout_logloss_price": NaN,
       "holdout_logloss_cal": NaN
     },
     "1:prop": {
-      "a": -0.08944744447915252,
-      "b": 1.0359229073590221,
-      "c": 0.07418413088936437,
-      "n": 516,
+      "a": -0.10720553427814795,
+      "b": 1.011266023366842,
+      "c": 0.06409047274776238,
+      "n": 851,
       "proven": false,
-      "holdout_logloss_price": 0.5679714749239522,
-      "holdout_logloss_cal": 0.5725739933461277
+      "holdout_logloss_price": 0.5561286131393675,
+      "holdout_logloss_cal": 0.5581351172346809
+    },
+    "1:spread": {
+      "a": -0.09493668612602185,
+      "b": 1.0653752332032778,
+      "c": 0.07524028253432494,
+      "n": 332,
+      "proven": false,
+      "holdout_logloss_price": 0.4774399697653845,
+      "holdout_logloss_cal": 0.48467890375665307
+    },
+    "1:total": {
+      "a": 0.008452857437844172,
+      "b": 0.9989455945569142,
+      "c": -0.05233065938872047,
+      "n": 320,
+      "proven": false,
+      "holdout_logloss_price": NaN,
+      "holdout_logloss_cal": NaN
     },
     "0:*": {
-      "a": -0.11261329960113362,
-      "b": 1.0483470787819094,
-      "c": 0.02937324183648336,
-      "n": 755,
+      "a": -0.11568734914436322,
+      "b": 1.0249334113961794,
+      "c": 0.06774587614963927,
+      "n": 1555,
       "proven": false,
-      "holdout_logloss_price": 0.603896445730704,
-      "holdout_logloss_cal": 0.612511991866876
+      "holdout_logloss_price": 0.5391187230140703,
+      "holdout_logloss_cal": 0.5391261826547114
     }
   }
 }
